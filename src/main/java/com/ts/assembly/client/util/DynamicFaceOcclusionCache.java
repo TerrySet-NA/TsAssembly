@@ -1,8 +1,6 @@
 package com.ts.assembly.client.util;
 
 import com.mojang.blaze3d.platform.NativeImage;
-import com.ts.assembly.TsAssemblyMod;
-import com.ts.assembly.client.config.TsAssemblyClientConfig;
 import com.ts.assembly.client.model.RuleTileBakedModel;
 import com.ts.assembly.mixin.SpriteContentsAccessor;
 import net.minecraft.client.Minecraft;

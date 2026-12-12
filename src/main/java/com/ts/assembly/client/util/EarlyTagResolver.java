@@ -71,6 +71,7 @@ public class EarlyTagResolver {
         } catch (Exception ignored) {}
     }
 
+    @SuppressWarnings("null")
     private static void scanTagDir(String namespace, Path tagDir) {
         if (!Files.exists(tagDir) || !Files.isDirectory(tagDir)) return;
 
@@ -88,6 +89,7 @@ public class EarlyTagResolver {
         } catch (Exception ignored) {}
     }
 
+    @SuppressWarnings("null")
     private static void parseTagStream(ResourceLocation fileLoc, InputStream is) {
         String path = fileLoc.getPath(); // 例如 tags/block/leaves.json
         if (!path.endsWith(".json")) return;
@@ -101,6 +103,7 @@ public class EarlyTagResolver {
         parseTagJson(tagKey, is);
     }
 
+    @SuppressWarnings("null")
     private static void parseTagJson(TagKey<Block> tagKey, InputStream is) {
         try (Reader reader = new InputStreamReader(is, StandardCharsets.UTF_8)) {
             JsonObject json = GSON.fromJson(reader, JsonObject.class);

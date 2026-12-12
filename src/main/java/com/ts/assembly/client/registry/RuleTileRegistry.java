@@ -1,5 +1,6 @@
 package com.ts.assembly.client.registry;
 
+import com.google.gson.Gson;
 import com.ts.assembly.TsAssemblyMod;
 import com.ts.assembly.client.config.RuleConfig;
 import com.ts.assembly.client.config.TsAssemblyClientConfig.BlockMatcher;
@@ -11,14 +12,20 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.block.Block;
 
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 @SuppressWarnings("null")
 public class RuleTileRegistry {
+    private static final Gson GSON = new Gson();
     private static volatile Map<Block, List<RuleConfig>> BLOCK_RULES = Map.of();
     private static final List<RuleConfig> RAW_RULES = new ArrayList<>();
     private static final Map<String, ResourceLocation> LOCATION_CACHE = new ConcurrentHashMap<>();
@@ -38,10 +45,46 @@ public class RuleTileRegistry {
         rebuildTags();
     }
 
+    public static synchronized void clearSpriteCaches() {
+        for (RuleConfig rule : RAW_RULES) {
+            rule.resetSpriteCache();
+        }
+    }
+
     /**
-     * 【完全重構】：徹底拔除 glass/pane 硬編碼，統一使用 BlockMatcher 展開
-     * 無論是精確 ID、#tag，還是 *萬用字元，皆能在開局與 Tag 更新時精確匹配！
+     * 供 ModelBakeHandler 在模型烘焙早期掃描 rule_tiles/*.json，
+     * 精準取得真正需要包裝成 RuleTileBakedModel 的方塊集合。
      */
+    public static Set<Block> preScanRuleTargetBlocks(ResourceManager rm) {
+        Set<Block> result = new HashSet<>();
+        if (rm == null) return result;
+
+        List<String> allPatterns = new ArrayList<>();
+        try {
+            Map<ResourceLocation, Resource> resources = rm.listResources("rule_tiles", loc -> loc.getPath().endsWith(".json"));
+            for (Resource res : resources.values()) {
+                try (Reader reader = new InputStreamReader(res.open(), StandardCharsets.UTF_8)) {
+                    RuleConfig cfg = GSON.fromJson(reader, RuleConfig.class);
+                    if (cfg != null && cfg.target_blocks != null) {
+                        allPatterns.addAll(cfg.target_blocks);
+                    }
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            TsAssemblyMod.LOGGER.warn("[TsAssembly] Early rule_tiles scan failed: {}", e.getMessage());
+        }
+
+        if (allPatterns.isEmpty()) return result;
+
+        BlockMatcher matcher = new BlockMatcher(allPatterns);
+        for (Block block : BuiltInRegistries.BLOCK) {
+            if (matcher.matches(block.defaultBlockState())) {
+                result.add(block);
+            }
+        }
+        return result;
+    }
+
     public static synchronized void rebuildTags() {
         Map<Block, List<RuleConfig>> stagingMap = new HashMap<>();
 
@@ -77,6 +120,18 @@ public class RuleTileRegistry {
             }
         }
         return null;
+    }
+
+    public static void ensureSpritesResolved(RuleConfig rule) {
+        if (rule.spritesResolved) return;
+        TextureAtlasSprite main = (rule.texture != null && !rule.texture.isEmpty()) ? getSprite(rule.texture) : null;
+        TextureAtlasSprite orig = rule.hasOriginalTexture ? getSprite(rule.original_texture) : null;
+        // 僅在 Atlas 已就緒時才鎖定快取
+        if (main != null || !rule.hasMainTexture) {
+            rule.cachedMainSprite = main;
+            rule.cachedOrigSprite = orig;
+            rule.spritesResolved = true;
+        }
     }
 
     private static boolean matchesSprite(String matchSprite, TextureAtlasSprite quadSprite) {

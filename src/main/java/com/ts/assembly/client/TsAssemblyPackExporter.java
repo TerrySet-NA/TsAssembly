@@ -142,6 +142,16 @@ public class TsAssemblyPackExporter {
             }
         }
 
+        // 若方塊沒有靜態模型 Quad（例如箱子、終界箱、界伏盒、床等 BlockEntity 渲染方塊），
+        // 優先解析對應的實體 Atlas Sprite，避免退回 particle (oak_planks)
+        if (spriteGroups.isEmpty()) {
+            TextureAtlasSprite entitySprite = resolveBlockEntitySprite(block);
+            if (entitySprite != null) {
+                Set<Direction> allFaces = new HashSet<>(Arrays.asList(Direction.values()));
+                spriteGroups.put(entitySprite.contents().name(), new SpriteGroup(entitySprite, allFaces));
+            }
+        }
+
         if (spriteGroups.isEmpty()) {
             BakedModel defaultModel = shaper.getBlockModel(block.defaultBlockState());
             while (defaultModel instanceof RuleTileBakedModel ruleModel) {
@@ -155,6 +165,49 @@ public class TsAssemblyPackExporter {
         }
 
         return spriteGroups;
+    }
+
+    private static TextureAtlasSprite resolveBlockEntitySprite(Block block) {
+        try {
+            // 1. 箱子 / 陷阱箱 / 終界箱 (透過 Sheets.chooseMaterial 自動區分)
+            if (block instanceof net.minecraft.world.level.block.EntityBlock entityBlock) {
+                net.minecraft.world.level.block.entity.BlockEntity be =
+                        entityBlock.newBlockEntity(net.minecraft.core.BlockPos.ZERO, block.defaultBlockState());
+                if (be instanceof net.minecraft.world.level.block.entity.ChestBlockEntity
+                        || be instanceof net.minecraft.world.level.block.entity.EnderChestBlockEntity) {
+                    net.minecraft.client.resources.model.Material mat =
+                            net.minecraft.client.renderer.Sheets.chooseMaterial(
+                                    be,
+                                    net.minecraft.world.level.block.state.properties.ChestType.SINGLE,
+                                    false
+                            );
+                    if (mat != null) {
+                        return mat.sprite();
+                    }
+                }
+            }
+
+            // 2. 界伏盒
+            if (block instanceof net.minecraft.world.level.block.ShulkerBoxBlock shulker) {
+                net.minecraft.world.item.DyeColor color = shulker.getColor();
+                net.minecraft.client.resources.model.Material mat = (color == null)
+                        ? net.minecraft.client.renderer.Sheets.DEFAULT_SHULKER_TEXTURE_LOCATION
+                        : net.minecraft.client.renderer.Sheets.SHULKER_TEXTURE_LOCATION.get(color.getId());
+                if (mat != null) {
+                    return mat.sprite();
+                }
+            }
+
+            // 3. 床
+            if (block instanceof net.minecraft.world.level.block.BedBlock bed) {
+                net.minecraft.client.resources.model.Material mat =
+                        net.minecraft.client.renderer.Sheets.BED_TEXTURES[bed.getColor().getId()];
+                if (mat != null) {
+                    return mat.sprite();
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     private static void registerSpriteQuad(Map<ResourceLocation, SpriteGroup> spriteGroups,

@@ -14,7 +14,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
-import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -22,20 +21,15 @@ import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.neoforged.neoforge.client.ChunkRenderTypeSet;
 import net.neoforged.neoforge.client.model.IDynamicBakedModel;
 import net.neoforged.neoforge.client.model.data.ModelData;
-import net.neoforged.neoforge.client.model.data.ModelProperty;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 @SuppressWarnings({ "null", "deprecation" })
 public class RuleTileBakedModel implements IDynamicBakedModel {
     private final BakedModel vanillaModel;
-
-    public static final ModelProperty<BlockPos> BLOCK_POS = new ModelProperty<>();
-    public static final ModelProperty<BlockGetter> LEVEL = new ModelProperty<>();
 
     private static final Direction[] DIRECTIONS = Direction.values();
 
@@ -57,64 +51,46 @@ public class RuleTileBakedModel implements IDynamicBakedModel {
         return this.vanillaModel;
     }
 
-    private static boolean isCullCandidate(BlockState state) {
-        if (state == null) return false;
-        return TsAssemblyClientConfig.isCullInwardFaceBlock(state)
-                || TsAssemblyClientConfig.isCullFacingBlock(state)
-                || TsAssemblyClientConfig.shouldCullSameBlock(state, state)
-                || TsAssemblyClientConfig.shouldCullFacingFullyOccluded(state);
-    }
-
     @Override
     public @NotNull ModelData getModelData(@NotNull BlockAndTintGetter level, @NotNull BlockPos pos,
                                            @NotNull BlockState state, @NotNull ModelData modelData) {
-        boolean hasRules = RuleTileRegistry.hasRulesFor(state.getBlock());
-        boolean needCull = isCullCandidate(state);
-
-        if (!hasRules && !needCull) {
+        if (!RuleTileRegistry.hasRulesFor(state.getBlock())) {
             return modelData;
         }
 
-        ModelData.Builder builder = modelData.derive()
-                .with(BLOCK_POS, pos.immutable())
-                .with(LEVEL, level);
+        int[] masks = NeighborDetector.calculateMasks(level, pos, state);
+        boolean hasAbove = isMatchingPaneState(state, level.getBlockState(pos.above()));
+        boolean hasBelow = isMatchingPaneState(state, level.getBlockState(pos.below()));
 
-        if (hasRules) {
-            int[] masks = NeighborDetector.calculateMasks(level, pos, state);
+        int culledMask = 0;
+        boolean is3DCompat = TsAssemblyClientConfig.is3DCompatibilityActiveFor(state);
+        boolean isFakeCull = !is3DCompat && TsAssemblyClientConfig.isFakeCullBlock(state);
 
-            boolean hasAbove = isMatchingPaneState(state, level.getBlockState(pos.above()));
-            boolean hasBelow = isMatchingPaneState(state, level.getBlockState(pos.below()));
+        if (isFakeCull) {
+            for (Direction dir : DIRECTIONS) {
+                BlockPos neighborPos = pos.relative(dir);
+                BlockState neighborState = level.getBlockState(neighborPos);
 
-            int culledMask = 0;
-            boolean is3DCompat = TsAssemblyClientConfig.is3DCompatibilityActiveFor(state);
-            boolean isFakeCull = !is3DCompat && TsAssemblyClientConfig.isFakeCullBlock(state);
+                if (neighborState.is(state.getBlock())) {
+                    continue;
+                }
 
-            if (isFakeCull) {
-                for (Direction dir : DIRECTIONS) {
-                    BlockPos neighborPos = pos.relative(dir);
-                    BlockState neighborState = level.getBlockState(neighborPos);
-
-                    if (neighborState.is(state.getBlock())) {
-                        continue;
-                    }
-
-                    if (!Block.shouldRenderFace(state, level, pos, dir, neighborPos)) {
-                        culledMask |= (1 << dir.get3DDataValue());
-                    }
+                if (!Block.shouldRenderFace(state, level, pos, dir, neighborPos)) {
+                    culledMask |= (1 << dir.get3DDataValue());
                 }
             }
-
-            builder.with(RuleTileModelProperties.NEIGHBOR_MASKS, masks)
-                    .with(RuleTileModelProperties.HAS_MATCHING_ABOVE, hasAbove)
-                    .with(RuleTileModelProperties.HAS_MATCHING_BELOW, hasBelow)
-                    .with(RuleTileModelProperties.CULLED_FACES, culledMask);
         }
 
-        return builder.build();
+        return modelData.derive()
+                .with(RuleTileModelProperties.NEIGHBOR_MASKS, masks)
+                .with(RuleTileModelProperties.HAS_MATCHING_ABOVE, hasAbove)
+                .with(RuleTileModelProperties.HAS_MATCHING_BELOW, hasBelow)
+                .with(RuleTileModelProperties.CULLED_FACES, culledMask)
+                .build();
     }
 
     private static boolean isMatchingPaneState(BlockState self, BlockState neighbor) {
-        if (!neighbor.is(self.getBlock())) return false;
+        if (neighbor.getBlock() != self.getBlock()) return false;
 
         for (BooleanProperty prop : HORIZONTAL_PROPERTIES) {
             if (self.hasProperty(prop)) {
@@ -133,55 +109,21 @@ public class RuleTileBakedModel implements IDynamicBakedModel {
             return vanillaModel.getQuads(state, side, rand, extraData, renderType);
         }
 
-        BlockPos pos = extraData.has(BLOCK_POS) ? extraData.get(BLOCK_POS) : null;
-        BlockGetter level = extraData.has(LEVEL) ? extraData.get(LEVEL) : null;
-
-        // =========================================================================
-        // 【核心超速短路 (Early Exit)】
-        // 針對標準 6 個外向面，在調用原版 getQuads 前直接比對相鄰方塊
-        // =========================================================================
-        if (side != null && level != null && pos != null) {
-            BlockPos neighborPos = pos.relative(side);
-            BlockState neighborState = level.getBlockState(neighborPos);
-
-            if (!neighborState.isAir()) {
-                // A. 同方塊內部接觸面剔除
-                if (TsAssemblyClientConfig.shouldCullSameBlock(state, neighborState)) {
-                    return Collections.emptyList();
-                }
-
-                // B. 面對非空氣粗暴剔除
-                if (TsAssemblyClientConfig.isCullFacingBlock(state) && TsAssemblyClientConfig.shouldCullFacingIncomplete()) {
-                    return Collections.emptyList();
-                }
-
-                // C. 完全遮蔽貼合面剔除
-                Direction oppositeSide = side.getOpposite();
-                if (TsAssemblyClientConfig.shouldCullFacingFullyOccluded(state)) {
-                    if (FaceCullHelper.isFaceFullyOccluding(level, neighborPos, oppositeSide, neighborState)) {
-                        return Collections.emptyList();
-                    }
-                }
-            }
-        }
-
         List<BakedQuad> baseQuads = vanillaModel.getQuads(state, side, rand, extraData, renderType);
         if (baseQuads.isEmpty()) {
             return baseQuads;
         }
 
         boolean hasRules = RuleTileRegistry.hasRulesFor(state.getBlock());
-        boolean needCull = isCullCandidate(state);
+        boolean checkInward = TsAssemblyClientConfig.isCullInwardFaceBlock(state);
 
-        // 1. 若非 CTM 方塊，經幾何過濾後直接返回
-        if (!hasRules) {
-            return needCull ? FaceCullHelper.filterQuads(state, level, pos, baseQuads) : baseQuads;
+        if (checkInward) {
+            baseQuads = FaceCullHelper.filterInwardQuads(state, baseQuads);
+            if (baseQuads.isEmpty()) return baseQuads;
         }
 
-        // 2. CTM 方塊處理
-        if (needCull) {
-            baseQuads = FaceCullHelper.filterQuads(state, level, pos, baseQuads);
-            if (baseQuads.isEmpty()) return baseQuads;
+        if (!hasRules) {
+            return baseQuads;
         }
 
         boolean checkRelative = TsAssemblyClientConfig.isRelativePositionBlock(state);
@@ -342,8 +284,9 @@ public class RuleTileBakedModel implements IDynamicBakedModel {
             return;
         }
 
-        TextureAtlasSprite mainSprite = RuleTileRegistry.getSprite(rule.texture);
-        TextureAtlasSprite origSprite = rule.hasOriginalTexture ? RuleTileRegistry.getSprite(rule.original_texture) : null;
+        RuleTileRegistry.ensureSpritesResolved(rule);
+        TextureAtlasSprite mainSprite = rule.cachedMainSprite;
+        TextureAtlasSprite origSprite = rule.cachedOrigSprite;
 
         boolean isVertical = (effectiveSide == Direction.UP || effectiveSide == Direction.DOWN);
         boolean flipCenterU = isBackface && invertCenterOnly && !isVertical;
@@ -414,7 +357,8 @@ public class RuleTileBakedModel implements IDynamicBakedModel {
                 return;
             }
 
-            boolean isFullCenter = (coord.col() == 0 && coord.row() == 0);
+            // 修正：FULL 模式下四向全通的中心格為 (1, 1)
+            boolean isFullCenter = (coord.col() == 1 && coord.row() == 1);
             boolean flipU = isFullCenter && flipCenterU;
             boolean flipV = isFullCenter && flipCenterV;
 
@@ -455,8 +399,8 @@ public class RuleTileBakedModel implements IDynamicBakedModel {
     }
 
     @Override
-    public BakedModel applyTransform(net.minecraft.world.item.ItemDisplayContext transformType, 
-                                     com.mojang.blaze3d.vertex.PoseStack poseStack, 
+    public BakedModel applyTransform(net.minecraft.world.item.ItemDisplayContext transformType,
+                                     com.mojang.blaze3d.vertex.PoseStack poseStack,
                                      boolean applyLeftHandTransform) {
         return vanillaModel.applyTransform(transformType, poseStack, applyLeftHandTransform);
     }

@@ -162,18 +162,17 @@ public class RuleTileSolver {
      * Bit 3, Bit 4 保持不變
      */
     public static int flipVerticalMask(int mask) {
-        int tl = (mask & (1 << 0)) != 0 ? 1 : 0;
-        int t  = (mask & (1 << 1)) != 0 ? 1 : 0;
-        int tr = (mask & (1 << 2)) != 0 ? 1 : 0;
-        int l  = (mask & (1 << 3)) != 0 ? 1 : 0;
-        int r  = (mask & (1 << 4)) != 0 ? 1 : 0;
-        int bl = (mask & (1 << 5)) != 0 ? 1 : 0;
-        int b  = (mask & (1 << 6)) != 0 ? 1 : 0;
-        int br = (mask & (1 << 7)) != 0 ? 1 : 0;
+        int flipped = mask & 0b00001100; // 保留 Left (4) 與 Right (8)
 
-        // 上下交換：0<->5, 1<->6, 2<->7，3 與 4 不變
-        return (bl << 0) | (b << 1) | (br << 2)
-                | (l  << 3)            | (r  << 4)
-                | (tl << 5) | (t << 6) | (tr << 7);
+        if ((mask & 1) != 0) flipped |= 2;
+        if ((mask & 2) != 0) flipped |= 1;
+
+        if ((mask & 16) != 0) flipped |= 64;
+        if ((mask & 64) != 0) flipped |= 16;
+
+        if ((mask & 32) != 0) flipped |= 128;
+        if ((mask & 128) != 0) flipped |= 32;
+
+        return flipped;
     }
 }

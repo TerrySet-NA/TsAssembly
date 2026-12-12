@@ -5,6 +5,7 @@ import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.SupportType;
@@ -15,24 +16,44 @@ import net.minecraft.world.level.block.state.properties.Half;
 import java.util.ArrayList;
 import java.util.List;
 
+@SuppressWarnings("null")
 public class FaceCullHelper {
 
     private static final float CENTER = 0.5f;
     private static final float EPSILON = 1e-3f;
 
     /**
+     * 供 BlockOcclusionMixin (Vanilla + Sodium 0.8.13) 直接呼叫的零包裝剔除判定
+     */
+    public static boolean shouldSkipRendering(BlockState selfState, BlockState neighborState, Direction side) {
+        // A. 同方塊內部接觸面剔除
+        if (TsAssemblyClientConfig.shouldCullSameBlock(selfState, neighborState)) {
+            return true;
+        }
+
+        // B. 面對非空氣粗暴剔除
+        if (TsAssemblyClientConfig.isCullFacingBlock(selfState) && TsAssemblyClientConfig.shouldCullFacingIncomplete()) {
+            return true;
+        }
+
+        // C. 完全遮蔽貼合面剔除
+        if (TsAssemblyClientConfig.shouldCullFacingFullyOccluded(selfState)) {
+            return isFaceFullyOccluding(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, side.getOpposite(), neighborState);
+        }
+
+        return false;
+    }
+
+    /**
      * 核心判定：相鄰方塊的接觸面是否「幾何 100% 滿版」且「貼圖無孔完全遮蔽」
-     * 純粹依據 Minecraft 原版物理支撐與幾何外觀，無任何方塊名稱硬編碼
      */
     public static boolean isFaceFullyOccluding(BlockGetter level, BlockPos neighborPos, Direction neighborFace, BlockState neighborState) {
         if (neighborState == null || neighborState.isAir()) return false;
 
-        // 排除一般門類 (DoorBlock)
         if (neighborState.getBlock() instanceof DoorBlock) {
             return false;
         }
 
-        // 地板門 / 活板門貼齊狀態精確校驗
         if (neighborState.getBlock() instanceof TrapDoorBlock) {
             boolean isOpen = neighborState.getValue(TrapDoorBlock.OPEN);
             if (!isOpen) {
@@ -44,43 +65,35 @@ public class FaceCullHelper {
                 if (neighborFace != facing.getOpposite()) return false;
             }
         } else {
-            // 一般方塊與不完整方塊物理滿版檢驗
-            boolean isFull = neighborState.isFaceSturdy(level, neighborPos, neighborFace, SupportType.FULL)
-                    || Block.isFaceFull(neighborState.getFaceOcclusionShape(level, neighborPos, neighborFace), neighborFace);
-
-            if (!isFull) {
+            try {
+                boolean isFull = neighborState.isFaceSturdy(level, neighborPos, neighborFace, SupportType.FULL)
+                        || Block.isFaceFull(neighborState.getFaceOcclusionShape(level, neighborPos, neighborFace), neighborFace);
+                if (!isFull) {
+                    return false;
+                }
+            } catch (Exception e) {
                 return false;
             }
         }
 
-        // 動態貼圖與無孔覆蓋檢驗
         return DynamicFaceOcclusionCache.isFaceSolidAndOpaque(neighborState, neighborFace);
     }
 
-    public static List<BakedQuad> filterQuads(
-            BlockState state, 
-            BlockGetter level, 
-            BlockPos pos, 
-            List<BakedQuad> quads
-    ) {
+    /**
+     * 僅針對需要「幾何內部朝內面剔除」的方塊過濾 Quad（外向面剔除已由 BlockOcclusionMixin 統一接管）
+     */
+    public static List<BakedQuad> filterInwardQuads(BlockState state, List<BakedQuad> quads) {
         if (quads == null || quads.isEmpty() || state == null) {
             return quads;
         }
-
-        boolean checkInward = TsAssemblyClientConfig.isCullInwardFaceBlock(state);
-        boolean hasLevel = (level != null && pos != null);
-        boolean checkFacingList = hasLevel && TsAssemblyClientConfig.isCullFacingBlock(state);
-        boolean checkSameBlock = hasLevel && TsAssemblyClientConfig.shouldCullSameBlock(state, state);
-        boolean checkFullyOccluded = hasLevel && TsAssemblyClientConfig.shouldCullFacingFullyOccluded(state);
-
-        if (!checkInward && !checkFacingList && !checkSameBlock && !checkFullyOccluded) {
+        if (!TsAssemblyClientConfig.isCullInwardFaceBlock(state)) {
             return quads;
         }
 
         int firstCulledIdx = -1;
         int size = quads.size();
         for (int i = 0; i < size; i++) {
-            if (shouldCullQuad(quads.get(i), checkInward, checkFacingList, checkSameBlock, checkFullyOccluded, level, pos, state)) {
+            if (isInwardQuad(quads.get(i))) {
                 firstCulledIdx = i;
                 break;
             }
@@ -96,24 +109,14 @@ public class FaceCullHelper {
         }
         for (int i = firstCulledIdx + 1; i < size; i++) {
             BakedQuad quad = quads.get(i);
-            if (!shouldCullQuad(quad, checkInward, checkFacingList, checkSameBlock, checkFullyOccluded, level, pos, state)) {
+            if (!isInwardQuad(quad)) {
                 result.add(quad);
             }
         }
         return result;
     }
 
-    @SuppressWarnings("null")
-    public static boolean shouldCullQuad(
-            BakedQuad quad, 
-            boolean checkInward, 
-            boolean checkFacingList, 
-            boolean checkSameBlock,
-            boolean checkFullyOccluded,
-            BlockGetter level, 
-            BlockPos pos, 
-            BlockState selfState
-    ) {
+    private static boolean isInwardQuad(BakedQuad quad) {
         int[] v = quad.getVertices();
         if (v.length < 32) return false;
 
@@ -122,62 +125,18 @@ public class FaceCullHelper {
         float x2 = Float.intBitsToFloat(v[16]), y2 = Float.intBitsToFloat(v[17]), z2 = Float.intBitsToFloat(v[18]);
         float x3 = Float.intBitsToFloat(v[24]), y3 = Float.intBitsToFloat(v[25]), z3 = Float.intBitsToFloat(v[26]);
 
-        float cx = (x0 + x1 + x2 + x3) * 0.25f;
-        float cy = (y0 + y1 + y2 + y3) * 0.25f;
-        float cz = (z0 + z1 + z2 + z3) * 0.25f;
+        float dx = (x0 + x1 + x2 + x3) * 0.25f - CENTER;
+        float dy = (y0 + y1 + y2 + y3) * 0.25f - CENTER;
+        float dz = (z0 + z1 + z2 + z3) * 0.25f - CENTER;
 
-        float dx = cx - CENTER;
-        float dy = cy - CENTER;
-        float dz = cz - CENTER;
+        float distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq <= EPSILON) return false;
 
-        // Newell's Method 綜合法向量：環繞四頂點計算，免疫頂點旋轉與繞序打亂
         float nx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
         float ny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
         float nz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
 
-        // 1. 幾何內部朝內面剔除
-        if (checkInward) {
-            float distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq > EPSILON) {
-                float dot = nx * dx + ny * dy + nz * dz;
-                if (dot < -EPSILON) {
-                    return true;
-                }
-            }
-        }
-
-        // 2. 外部相鄰方塊遮蔽檢測
-        if (level != null && pos != null) {
-            Direction dir = getRobustQuadDirection(quad, x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, nx, ny, nz);
-            if (dir != null) {
-                // 自身 Quad 必須平貼在最外側邊界
-                if (!isQuadFlushWithBoundary(x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3, dir)) {
-                    return false;
-                }
-
-                BlockPos neighborPos = pos.relative(dir);
-                BlockState neighborState = level.getBlockState(neighborPos);
-
-                if (neighborState.isAir()) {
-                    return false;
-                }
-
-                if (checkSameBlock && TsAssemblyClientConfig.shouldCullSameBlock(selfState, neighborState)) {
-                    return true;
-                }
-
-                if (checkFacingList && TsAssemblyClientConfig.shouldCullFacingIncomplete()) {
-                    return true;
-                }
-
-                Direction oppositeDir = dir.getOpposite();
-                if (checkFullyOccluded && isFaceFullyOccluding(level, neighborPos, oppositeDir, neighborState)) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return (nx * dx + ny * dy + nz * dz) < -EPSILON;
     }
 
     public static boolean isQuadFlushWithBoundary(
@@ -197,10 +156,6 @@ public class FaceCullHelper {
         };
     }
 
-    /**
-     * 【抗旋轉強健方向解析】：
-     * 優先以邊界貼合直接錨定方向，免疫任何模組旋轉造成的法向量翻轉
-     */
     public static Direction getRobustQuadDirection(
             BakedQuad quad,
             float x0, float y0, float z0,

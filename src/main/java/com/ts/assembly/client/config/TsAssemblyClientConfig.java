@@ -1,6 +1,5 @@
 package com.ts.assembly.client.config;
 
-import com.ts.assembly.TsAssemblyMod;
 import com.ts.assembly.client.util.EarlyTagResolver;
 
 import net.minecraft.client.Minecraft;
@@ -12,19 +11,13 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.common.ModConfigSpec;
-import net.neoforged.neoforge.event.TagsUpdatedEvent;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
-@SuppressWarnings({ "null", "deprecation", "removal" })
-@EventBusSubscriber(modid = TsAssemblyMod.MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)
+@SuppressWarnings({ "null", "deprecation"})
 public class TsAssemblyClientConfig {
     public static final ModConfigSpec SPEC;
     public static final TsAssemblyClientConfig INSTANCE;
@@ -195,20 +188,6 @@ public class TsAssemblyClientConfig {
                 .define("enable_debug_output", false);
 
         builder.pop();
-    }
-
-    @SubscribeEvent
-    public static void onConfigLoading(ModConfigEvent.Loading event) {
-        if (event.getConfig().getSpec() == SPEC) {
-            bakeCache();
-        }
-    }
-
-    @SubscribeEvent
-    public static void onConfigReloading(ModConfigEvent.Reloading event) {
-        if (event.getConfig().getSpec() == SPEC) {
-            bakeCache();
-        }
     }
 
     private static List<? extends String> getSafeList(ModConfigSpec.ConfigValue<List<? extends String>> val) {
@@ -438,7 +417,7 @@ public class TsAssemblyClientConfig {
         private final List<Predicate<BlockState>> dynamicRules = new ArrayList<>();
         private final List<TagPatternRule> tagPatternRules = new ArrayList<>();
 
-        private final ConcurrentHashMap<BlockState, Boolean> matchCache = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Block, Boolean> matchCache = new ConcurrentHashMap<>();
 
         public record TagPatternRule(String prefix, String[] tokens) {
             public boolean matchesTag(TagKey<Block> tag) {
@@ -566,7 +545,7 @@ public class TsAssemblyClientConfig {
 
         public boolean matches(BlockState state) {
             if (state == null || isEmpty()) return false;
-            return matchCache.computeIfAbsent(state, this::evaluateState);
+            return matchCache.computeIfAbsent(state.getBlock(), b -> evaluateState(state));
         }
 
         private boolean evaluateState(BlockState state) {
@@ -779,21 +758,6 @@ public class TsAssemblyClientConfig {
             }
 
             return raw.equals(target);
-        }
-    }
-
-    // ==========================================
-    // 動態同步伺服器 Tag 封包
-    // ==========================================
-    @EventBusSubscriber(modid = TsAssemblyMod.MOD_ID, value = Dist.CLIENT, bus = EventBusSubscriber.Bus.GAME)
-    public static class ClientGameEvents {
-        @SubscribeEvent
-        public static void onTagsUpdated(TagsUpdatedEvent event) {
-            bakeCache();
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.levelRenderer != null) {
-                mc.levelRenderer.allChanged();
-            }
         }
     }
 }
